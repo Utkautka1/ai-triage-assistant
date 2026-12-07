@@ -5,32 +5,107 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Входящие заявки</title>
   <style>
-    body { max-width: 40rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.5 system-ui, sans-serif; }
-    textarea { box-sizing: border-box; display: block; width: 100%; margin: .5rem 0; padding: .5rem; font: inherit; }
-    button { padding: .4rem .8rem; font: inherit; }
-    pre { white-space: pre-wrap; }
+    body { max-width: 42rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.5 system-ui, sans-serif; color: #1f2937; }
+    textarea { box-sizing: border-box; display: block; width: 100%; margin: .5rem 0 .75rem; padding: .6rem; font: inherit; }
+    button { padding: .45rem .9rem; font: inherit; cursor: pointer; }
+    button:disabled { opacity: .6; cursor: wait; }
+    .status { margin: 1rem 0; padding: .75rem 1rem; border-radius: .375rem; background: #f3f4f6; }
+    .status[data-kind="ready"] { background: #ecfdf5; color: #065f46; }
+    .status[data-kind="warning"] { background: #fffbeb; color: #92400e; }
+    .status[data-kind="error"] { background: #fef2f2; color: #991b1b; }
+    .result { padding: 1rem; border: 1px solid #d1d5db; border-radius: .375rem; }
+    .topic-row { margin: 0 0 .5rem; }
+    .draft-text { margin: 0; white-space: pre-wrap; }
   </style>
 </head>
 <body>
   <h1>Входящие заявки</h1>
-  <form>
+  <form id="triage-form">
     <label for="message">Текст заявки</label>
-    <textarea id="message" rows="4"></textarea>
-    <button type="submit">Разобрать заявку</button>
+    <textarea id="message" rows="4" placeholder="Вставьте текст обращения клиента..."></textarea>
+    <button id="submit-btn" type="submit">Разобрать заявку</button>
   </form>
-  <pre id="result" aria-live="polite"></pre>
+
+  <div id="status" class="status" role="status" aria-live="polite" hidden></div>
+
+  <section id="result" class="result" aria-live="polite" hidden>
+    <p class="topic-row"><strong>Тема:</strong> <span id="topic"></span></p>
+    <p><strong>Черновик ответа:</strong></p>
+    <p id="draft" class="draft-text"></p>
+  </section>
+
   <script type="module">
-    const form = document.querySelector("form");
-    const result = document.querySelector("#result");
-    form.addEventListener("submit", async (event) => {
+    const TOPIC_LABELS = {
+      delivery: "Доставка (delivery)",
+      pricing: "Стоимость (pricing)",
+      other: "Другое (other)",
+    };
+
+    const form = document.querySelector("#triage-form");
+    const messageInput = document.querySelector("#message");
+    const submitBtn = document.querySelector("#submit-btn");
+    const statusBox = document.querySelector("#status");
+    const resultBox = document.querySelector("#result");
+    const topicEl = document.querySelector("#topic");
+    const draftEl = document.querySelector("#draft");
+
+    /** Полностью очищает предыдущий разбор, чтобы устаревший черновик не вводил в заблуждение. */
+    function clearDraft() {
+      topicEl.textContent = "";
+      draftEl.textContent = "";
+      resultBox.hidden = true;
+    }
+
+    /** Показывает статусное уведомление менеджеру с нужным визуальным акцентом. */
+    function showStatus(text, kind) {
+      statusBox.textContent = text;
+      statusBox.dataset.kind = kind;
+      statusBox.hidden = false;
+    }
+
+    /** Отображает результат разбора в зависимости от статуса ответа API. */
+    function renderTriageResponse(httpStatus, payload) {
+      if (httpStatus === 400 || payload?.status === "invalid_input") {
+        clearDraft();
+        showStatus("Введите текст заявки: пустое сообщение нельзя разобрать.", "error");
+        return;
+      }
+      if (payload?.status === "ready") {
+        topicEl.textContent = TOPIC_LABELS[payload.topic] ?? payload.topic;
+        draftEl.textContent = payload.draft;
+        resultBox.hidden = false;
+        showStatus("Черновик готов — проверьте текст перед отправкой клиенту.", "ready");
+        return;
+      }
+      clearDraft();
+      showStatus("Автоматический разбор не удался — передано на ручной разбор менеджеру.", "warning");
+    }
+
+    /** Отправляет текст заявки в API и управляет состоянием формы во время запроса. */
+    async function handleFormSubmit(event) {
       event.preventDefault();
-      const reply = await fetch("/api/triage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: document.querySelector("#message").value }),
-      });
-      result.textContent = JSON.stringify(await reply.json(), null, 2);
-    });
+      // Сбрасываем старый черновик до ответа сервера, чтобы не показывать чужой текст при ожидании
+      clearDraft();
+      showStatus("Разбираем заявку…", "info");
+      submitBtn.disabled = true;
+
+      try {
+        const reply = await fetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: messageInput.value }),
+        });
+        const payload = await reply.json();
+        renderTriageResponse(reply.status, payload);
+      } catch {
+        clearDraft();
+        showStatus("Ошибка связи с сервером. Разберите заявку вручную или повторите позже.", "error");
+      } finally {
+        submitBtn.disabled = false;
+      }
+    }
+
+    form.addEventListener("submit", handleFormSubmit);
   </script>
 </body>
 </html>
